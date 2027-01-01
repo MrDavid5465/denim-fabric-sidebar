@@ -15,6 +15,7 @@
 // the phone's top bar.
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { motionTokens } from '@fluentui/react-motion';
 import { FontIcon, Panel, PanelType, mergeStyleSets, useTheme } from '@fluentui/react';
 import type { IPanelStyleProps, IPanelStyles, ITheme } from '@fluentui/react';
 import {
@@ -31,7 +32,7 @@ import { Splash } from '../../denim-fabric/shared/Splash';
 import { SettingsDialog } from '../../denim-fabric/shared/SettingsDialog';
 import { FluentThemeRoot, useFluentTheme } from '../../denim-fabric/shared/theme';
 import DenimLogo from '../../denim-fabric/shared/Logo';
-import { PerfProfiler, perfAnimStart, perfCommitted, perfStart } from '../../denim-fabric/shared/perf';
+import { PerfProfiler, perfAnimEnd, perfAnimStart, perfCommitted, perfStart } from '../../denim-fabric/shared/perf';
 import { DrillIn, ShellMotionProvider } from '../../denim-fabric/shared/motion';
 import {
   DEFAULT_BREAKPOINTS,
@@ -363,63 +364,108 @@ const ShellBody: React.FC<BodyProps> = React.memo(function ShellBody({
       ?.querySelector<HTMLElement>(`button[aria-label="${collapsed ? 'Expand menu' : 'Collapse menu'}"]`)
       ?.focus();
   }, [collapsed]);
-  // Kiosk routes and landing pages: content only.
-  if (!showChrome) {
-    return <div className={s.root}><main className={s.main}>{routes}</main></div>;
-  }
+
+  // The menu is its own screen on a phone. "/" (and any non-application
+  // URL) shows it, unless the app has a RootComponent for "/"; on an
+  // application's page, "‹ Menu" opens it over that page's URL, so the
+  // menu still knows the active app and lists its pages under it (as
+  // the wide sidebar does). Choosing an app or a page navigates, which
+  // closes it.
+  const app = nav.activeApp;
+  const menuScreen = showChrome && narrow && ((!app && !RootComponent) || menuOpen);
+
+  // The page's own drill-in, with <DrillIn>'s motion. Not <DrillIn> itself:
+  // its animation stays on the element once finished, which on the wider
+  // layouts would make the page the containing block of fixed content.
+  React.useLayoutEffect(() => {
+    const main = mainRef.current;
+    if (menuScreen || !narrow || reduced || !shellMounted.current || typeof main?.animate !== 'function') return;
+    perfAnimStart('drill-in-right', { untilIdle: true });
+    const slide = main.animate(
+      [{ opacity: 0, transform: 'translateX(32px)' }, { opacity: 1, transform: 'none' }],
+      { duration: motionTokens.durationNormal, easing: motionTokens.curveDecelerateMid },
+    );
+    slide.onfinish = () => perfAnimEnd('drill-in-right');
+    return () => slide.cancel();
+    // Only when the page comes back from the menu, not when the layout changes around it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menuScreen]);
 
   const sidebarProps = { title, Brand, Controls, onOpenSettings: openSettings, Footer: SidebarFooter };
 
-  if (narrow) {
-    const app = nav.activeApp;
-    // The menu is its own screen on a phone. "/" (and any non-application
-    // URL) shows it, unless the app has a RootComponent for "/"; on an
-    // application's page, "‹ Menu" opens it over that page's URL, so the
-    // menu still knows the active app and lists its pages under it (as
-    // the wide sidebar does). Choosing an app or a page navigates, which
-    // closes it.
-    if ((!app && !RootComponent) || menuOpen) {
-      return (
-        <div className={s.root}>
-          <DrillIn from="left" animateMount={shellMounted.current}>
-            <div className={s.menuScreen}>
-              <Sidebar variant="screen" {...sidebarProps} />
-            </div>
-          </DrillIn>
+  let chrome: React.ReactNode = null;
+  if (!showChrome) {
+    // Kiosk routes and landing pages: content only.
+  } else if (menuScreen) {
+    chrome = (
+      <DrillIn key="menu" from="left" animateMount={shellMounted.current}>
+        <div className={s.menuScreen}>
+          <Sidebar variant="screen" {...sidebarProps} />
         </div>
-      );
-    }
-    return (
-      <div className={s.root}>
-        <div className={s.bar}>
-          <button type="button" className={s.back} onClick={back ? () => goUp(back.to) : openMenu}>
-            <FontIcon iconName="ChevronLeft" aria-hidden style={{ width: 24, textAlign: 'center', fontSize: 14 }} />
-            <span>{back?.label ?? 'Menu'}</span>
-          </button>
-          <span className={s.barTitle}>{app?.name}</span>
-          {Controls && (
-            <div className={s.barControls} data-denim-controls="">
-              <Controls />
-            </div>
-          )}
-        </div>
-        <DrillIn from="right" animateMount={shellMounted.current}>
-          <main className={s.main}>{routes}</main>
-        </DrillIn>
+      </DrillIn>
+    );
+  } else if (narrow) {
+    chrome = (
+      <div key="bar" className={s.bar}>
+        <button type="button" className={s.back} onClick={back ? () => goUp(back.to) : openMenu}>
+          <FontIcon iconName="ChevronLeft" aria-hidden style={{ width: 24, textAlign: 'center', fontSize: 14 }} />
+          <span>{back?.label ?? 'Menu'}</span>
+        </button>
+        <span className={s.barTitle}>{app?.name}</span>
+        {Controls && (
+          <div className={s.barControls} data-denim-controls="">
+            <Controls />
+          </div>
+        )}
+      </div>
+    );
+  } else if (layout === 'medium') {
+    chrome = (
+      <div key="rail" className={s.side} style={{ width: RAIL_WIDTH }}>
+        <PerfProfiler id="shell-sidebar">
+          <Sidebar variant="rail" {...sidebarProps} onToggle={openOverlay} toggleLabel="Expand menu" />
+        </PerfProfiler>
+      </div>
+    );
+  } else {
+    // Wide. Both the rail and the full panel are positioned in the side
+    // column, whose width is the layout's: the rail while collapsed, the
+    // panel while expanded, both while sliding (the rail on top, fading).
+    chrome = (
+      <div
+        key="side"
+        ref={sideRef}
+        className={s.side}
+        style={{ width: layoutCollapsed ? RAIL_WIDTH : FULL_WIDTH, zIndex: sliding ? 2 : undefined }}
+      >
+        {(!layoutCollapsed || sliding) && (
+          <div ref={panelRef} className={s.sidePanel}>
+            <PerfProfiler id="shell-sidebar">
+              <Sidebar variant="full" {...sidebarProps} onToggle={onToggle} toggleLabel="Collapse menu" />
+            </PerfProfiler>
+          </div>
+        )}
+        {(layoutCollapsed || sliding) && (
+          <div ref={railRef} className={s.sideRail}>
+            <PerfProfiler id="shell-sidebar">
+              <Sidebar variant="rail" {...sidebarProps} onToggle={onToggle} toggleLabel="Expand menu" />
+            </PerfProfiler>
+          </div>
+        )}
       </div>
     );
   }
 
-  if (layout === 'medium') {
-    return (
-      <div className={s.root}>
-        <div className={s.side} style={{ width: RAIL_WIDTH }}>
-          <PerfProfiler id="shell-sidebar">
-            <Sidebar variant="rail" {...sidebarProps} onToggle={openOverlay} toggleLabel="Expand menu" />
-          </PerfProfiler>
-        </div>
-        <main className={s.main}>{routes}</main>
+  // One tree for every layout, with the page always in the same place in it:
+  // resizing the window or turning a tablet changes what is around the page,
+  // and never remounts it, which would lose whatever is being filled in.
+  return (
+    <div className={s.root}>
+      {chrome}
+      {!menuScreen && <main key="page" ref={mainRef} className={s.main}>{routes}</main>}
+      {showChrome && layout === 'medium' && (
         <Panel
+          key="overlay"
           isOpen={overlayOpen}
           isLightDismiss
           hasCloseButton={false}
@@ -442,38 +488,7 @@ const ShellBody: React.FC<BodyProps> = React.memo(function ShellBody({
             }}
           />
         </Panel>
-      </div>
-    );
-  }
-
-  // Wide. Both the rail and the full panel are positioned in the side
-  // column, whose width is the layout's: the rail while collapsed, the
-  // panel while expanded, both while sliding (the rail on top, fading).
-  return (
-    <div className={s.root}>
-      <div
-        ref={sideRef}
-        className={s.side}
-        style={{ width: layoutCollapsed ? RAIL_WIDTH : FULL_WIDTH, zIndex: sliding ? 2 : undefined }}
-      >
-        {(!layoutCollapsed || sliding) && (
-          <div ref={panelRef} className={s.sidePanel}>
-            <PerfProfiler id="shell-sidebar">
-              <Sidebar variant="full" {...sidebarProps} onToggle={onToggle} toggleLabel="Collapse menu" />
-            </PerfProfiler>
-          </div>
-        )}
-        {(layoutCollapsed || sliding) && (
-          <div ref={railRef} className={s.sideRail}>
-            <PerfProfiler id="shell-sidebar">
-              <Sidebar variant="rail" {...sidebarProps} onToggle={onToggle} toggleLabel="Expand menu" />
-            </PerfProfiler>
-          </div>
-        )}
-      </div>
-      <main ref={mainRef} className={s.main}>
-        {routes}
-      </main>
+      )}
     </div>
   );
 });

@@ -15,7 +15,6 @@
 // the phone's top bar.
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { motionTokens } from '@fluentui/react-motion';
 import { FontIcon, Panel, PanelType, mergeStyleSets, useTheme } from '@fluentui/react';
 import type { IPanelStyleProps, IPanelStyles, ITheme } from '@fluentui/react';
 import {
@@ -32,8 +31,8 @@ import { Splash } from '../../denim-fabric/shared/Splash';
 import { SettingsDialog } from '../../denim-fabric/shared/SettingsDialog';
 import { FluentThemeRoot, useFluentTheme } from '../../denim-fabric/shared/theme';
 import DenimLogo from '../../denim-fabric/shared/Logo';
-import { PerfProfiler, perfAnimEnd, perfAnimStart, perfCommitted, perfStart } from '../../denim-fabric/shared/perf';
-import { DrillIn, ShellMotionProvider } from '../../denim-fabric/shared/motion';
+import { PerfProfiler, perfAnimStart, perfCommitted, perfStart } from '../../denim-fabric/shared/perf';
+import { DrillIn, drillIn, ShellMotionProvider } from '../../denim-fabric/shared/motion';
 import {
   DEFAULT_BREAKPOINTS,
   IBackTarget,
@@ -87,6 +86,7 @@ const RAIL_WIDTH = 60;
 const getShellStyles = (theme: ITheme, narrow: boolean) =>
   mergeStyleSets({
     root: {
+      position: 'relative',
       display: 'flex',
       flexDirection: narrow ? 'column' : 'row',
       height: '100dvh',
@@ -100,7 +100,8 @@ const getShellStyles = (theme: ITheme, narrow: boolean) =>
     // so both can be there during a slide without changing its width.
     sidePanel: { position: 'absolute', top: 0, left: 0, height: '100%', width: FULL_WIDTH },
     sideRail: { position: 'absolute', top: 0, left: 0, height: '100%', width: RAIL_WIDTH, zIndex: 1 },
-    menuScreen: { flex: 1, minHeight: 0 },
+    // Over the page and its bar, which stay as they are underneath.
+    menuScreen: { position: 'absolute', inset: 0, zIndex: 1, background: theme.semanticColors.bodyBackground },
     main: {
       flex: 1,
       minWidth: 0,
@@ -365,48 +366,39 @@ const ShellBody: React.FC<BodyProps> = React.memo(function ShellBody({
       ?.focus();
   }, [collapsed]);
 
-  // The menu is its own screen on a phone. "/" (and any non-application
-  // URL) shows it, unless the app has a RootComponent for "/"; on an
-  // application's page, "‹ Menu" opens it over that page's URL, so the
-  // menu still knows the active app and lists its pages under it (as
-  // the wide sidebar does). Choosing an app or a page navigates, which
-  // closes it.
+  // The menu is a full screen on a phone. "/" (and any non-application URL)
+  // is that screen, unless the app has a RootComponent for "/". On an
+  // application's page, "‹ Menu" opens it over the page, at the same URL, so
+  // the menu still knows the active app and lists its pages under it (as the
+  // wide sidebar does). The page stays mounted underneath, so going back to
+  // it loses nothing. Choosing an app or a page navigates, which closes the
+  // menu.
   const app = nav.activeApp;
-  const menuScreen = showChrome && narrow && ((!app && !RootComponent) || menuOpen);
+  const menuOnly = showChrome && narrow && !app && !RootComponent;
+  const menuOver = showChrome && menuOpen && !menuOnly;
+  const menuShown = menuOnly || menuOver;
 
-  // The page's own drill-in, with <DrillIn>'s motion. Not <DrillIn> itself:
-  // its animation stays on the element once finished, which on the wider
-  // layouts would make the page the containing block of fixed content.
+  // Coming from the menu, the page slides in.
   React.useLayoutEffect(() => {
-    const main = mainRef.current;
-    if (menuScreen || !narrow || reduced || !shellMounted.current || typeof main?.animate !== 'function') return;
-    perfAnimStart('drill-in-right', { untilIdle: true });
-    const slide = main.animate(
-      [{ opacity: 0, transform: 'translateX(32px)' }, { opacity: 1, transform: 'none' }],
-      { duration: motionTokens.durationNormal, easing: motionTokens.curveDecelerateMid },
-    );
-    slide.onfinish = () => perfAnimEnd('drill-in-right');
-    return () => slide.cancel();
-    // Only when the page comes back from the menu, not when the layout changes around it.
+    if (menuShown || !narrow || reduced || !shellMounted.current) return;
+    return drillIn(mainRef.current, 'right');
+    // Only when the menu leaves, not when the layout changes around the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menuScreen]);
+  }, [menuShown]);
+  // What the menu covers can't be reached by keyboard or screen reader, and
+  // its own stacking stays below the menu.
+  const covered = menuOver ? ({ inert: '', style: { isolation: 'isolate' } } as object) : undefined;
 
   const sidebarProps = { title, Brand, Controls, onOpenSettings: openSettings, Footer: SidebarFooter };
 
   let chrome: React.ReactNode = null;
   if (!showChrome) {
     // Kiosk routes and landing pages: content only.
-  } else if (menuScreen) {
-    chrome = (
-      <DrillIn key="menu" from="left" animateMount={shellMounted.current}>
-        <div className={s.menuScreen}>
-          <Sidebar variant="screen" {...sidebarProps} />
-        </div>
-      </DrillIn>
-    );
+  } else if (menuOnly) {
+    // The menu, below, is all there is.
   } else if (narrow) {
     chrome = (
-      <div key="bar" className={s.bar}>
+      <div key="bar" className={s.bar} {...covered}>
         <button type="button" className={s.back} onClick={back ? () => goUp(back.to) : openMenu}>
           <FontIcon iconName="ChevronLeft" aria-hidden style={{ width: 24, textAlign: 'center', fontSize: 14 }} />
           <span>{back?.label ?? 'Menu'}</span>
@@ -462,7 +454,14 @@ const ShellBody: React.FC<BodyProps> = React.memo(function ShellBody({
   return (
     <div className={s.root}>
       {chrome}
-      {!menuScreen && <main key="page" ref={mainRef} className={s.main}>{routes}</main>}
+      {!menuOnly && <main key="page" ref={mainRef} className={s.main} {...covered}>{routes}</main>}
+      {menuShown && (
+        <DrillIn key="menu" from="left" animateMount={shellMounted.current}>
+          <div className={s.menuScreen}>
+            <Sidebar variant="screen" {...sidebarProps} />
+          </div>
+        </DrillIn>
+      )}
       {showChrome && layout === 'medium' && (
         <Panel
           key="overlay"

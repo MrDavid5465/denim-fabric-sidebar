@@ -287,7 +287,7 @@ selections, the phone drill-in):
 | Medium layout's overlay sidebar | Fluent's own `Panel` slide (and its scrim's fade), in and out |
 | Wide sidebar collapse/expand | the full panel slides by `264 - 60`px and the content moves with it (`translateX`, same clock and curve), while the icon rail fades over the panel's left end. The layout keeps its starting width during the slide and changes once at the end, in the same frame that drops the transforms. Toggling mid-slide reverses from where it is. (`SidebarShell/slide.ts`: the Web Animations API with the motion tokens, because a motion component computes its keyframes once, at mount.) |
 | Selected sidebar item | `SlidingIndicator`: one highlight slides to the new item |
-| Phone panes | `DrillIn`: menu to application from the right, back from the left |
+| Phone panes | `DrillIn`/`drillIn`: menu to application from the right, back from the left. The menu opens over the page, which stays mounted |
 
 "Reduce motion" (the core's device setting) or the OS preference turns all
 of it off, Fluent's Panel motion included (the overlay then also hides at
